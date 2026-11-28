@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import {
   Sheet,
   SheetClose,
@@ -90,6 +91,7 @@ export function CustomerInspectorSheet({
 }) {
   const [isPending, startTransition] = React.useTransition()
   const [showExtendPicker, setShowExtendPicker] = React.useState(false)
+  const [customDays, setCustomDays] = React.useState("")
   const [editingNote, setEditingNote] = React.useState(false)
   const [noteDraft, setNoteDraft] = React.useState(
     customer?.notes &&
@@ -208,22 +210,59 @@ export function CustomerInspectorSheet({
             </Button>
 
             {showExtendPicker && (
-              <div className="grid grid-cols-4 gap-1.5 rounded-md border bg-muted/40 p-2">
-                {[30, 90, 180, 365].map((days) => (
-                  <Button
-                    key={days}
-                    type="button"
-                    size="xs"
-                    variant="outline"
+              <div className="space-y-2 rounded-md border bg-muted/40 p-2">
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[30, 90, 180, 365].map((days) => (
+                    <Button
+                      key={days}
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={isPending}
+                      onClick={() => {
+                        setShowExtendPicker(false)
+                        runAction(() => extendLicenseAction(customer.id, days))
+                      }}
+                    >
+                      +{days}h
+                    </Button>
+                  ))}
+                </div>
+                <form
+                  className="flex items-center gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const parsed = Number(customDays)
+                    if (!Number.isInteger(parsed) || parsed <= 0) {
+                      setFeedback({
+                        type: "error",
+                        text: "Masukkan jumlah hari custom yang valid (minimal 1 hari).",
+                      })
+                      return
+                    }
+                    setShowExtendPicker(false)
+                    setCustomDays("")
+                    runAction(() => extendLicenseAction(customer.id, parsed))
+                  }}
+                >
+                  <Input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={customDays}
+                    onChange={(e) => setCustomDays(e.target.value)}
+                    placeholder="Custom hari (mis. 7, 14)"
+                    className="h-7 bg-background text-xs"
                     disabled={isPending}
-                    onClick={() => {
-                      setShowExtendPicker(false)
-                      runAction(() => extendLicenseAction(customer.id, days))
-                    }}
+                  />
+                  <Button
+                    type="submit"
+                    size="xs"
+                    disabled={isPending || !customDays.trim()}
                   >
-                    +{days}h
+                    Terapkan
                   </Button>
-                ))}
+                </form>
               </div>
             )}
 
