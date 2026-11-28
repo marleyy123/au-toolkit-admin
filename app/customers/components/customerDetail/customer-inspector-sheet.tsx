@@ -1,12 +1,14 @@
 "use client"
 
+import * as React from "react"
 import {
   BadgeCheckIcon,
+  CheckIcon,
   CreditCardIcon,
-  ExternalLinkIcon,
   IdCardIcon,
   KeyRoundIcon,
   LaptopIcon,
+  Loader2Icon,
   MessageSquareIcon,
   MonitorOffIcon,
   PlusCircleIcon,
@@ -25,7 +27,14 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet"
-import type { Customer, CustomerStatus } from "../../data/customers-data"
+import {
+  extendLicenseAction,
+  resetHwidAction,
+  saveCustomerNoteAction,
+  toggleStatusAction,
+  unlinkDeviceAction,
+} from "@/app/customers/actions"
+import type { Customer, CustomerStatus } from "@/services/customers/types"
 
 function StatusBadge({ status }: { status: CustomerStatus }) {
   if (status === "Active") {
@@ -46,12 +55,28 @@ function StatusBadge({ status }: { status: CustomerStatus }) {
     )
   }
 
+  if (status === "Inactive") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive">
+        <span className="size-1.5 rounded-full bg-destructive" />
+        Inactive
+      </span>
+    )
+  }
+
   return (
     <span className="inline-flex items-center gap-1 rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
       <span className="size-1.5 rounded-full bg-muted-foreground" />
       Expired
     </span>
   )
+}
+
+function buildWhatsAppUrl(rawPhone: string): string | null {
+  const digits = rawPhone.replace(/\D/g, "")
+  if (!digits) return null
+  const normalized = digits.startsWith("0") ? `62${digits.slice(1)}` : digits
+  return `https://wa.me/${normalized}`
 }
 
 export function CustomerInspectorSheet({
@@ -63,11 +88,39 @@ export function CustomerInspectorSheet({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const [isPending, startTransition] = React.useTransition()
+  const [showExtendPicker, setShowExtendPicker] = React.useState(false)
+  const [editingNote, setEditingNote] = React.useState(false)
+  const [noteDraft, setNoteDraft] = React.useState(
+    customer?.notes &&
+      customer.notes !==
+        "Belum ada catatan internal dari tim support untuk pelanggan ini."
+      ? customer.notes
+      : ""
+  )
+  const [feedback, setFeedback] = React.useState<{
+    type: "success" | "error"
+    text: string
+  } | null>(null)
+
   if (!customer) {
     return null
   }
 
   const availableSlots = Math.max(0, customer.devicesMax - customer.devicesUsed)
+  const waUrl = buildWhatsAppUrl(customer.whatsapp)
+  const isInactive = customer.status === "Inactive"
+
+  function runAction(fn: () => Promise<{ success: boolean; message: string }>) {
+    setFeedback(null)
+    startTransition(async () => {
+      const res = await fn()
+      setFeedback({
+        type: res.success ? "success" : "error",
+        text: res.message,
+      })
+    })
+  }
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -91,14 +144,6 @@ export function CustomerInspectorSheet({
             </div>
           </div>
           <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title="Buka di tab baru"
-              aria-label="Buka di tab baru"
-            >
-              <ExternalLinkIcon className="size-4 text-muted-foreground" />
-            </Button>
             <SheetClose asChild>
               <Button
                 variant="ghost"
@@ -114,7 +159,7 @@ export function CustomerInspectorSheet({
 
         <div className="border-b bg-card p-4">
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
               <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground shadow-xs">
                 {customer.initials}
               </div>
@@ -127,7 +172,7 @@ export function CustomerInspectorSheet({
                     <BadgeCheckIcon className="size-3.5 shrink-0 text-primary" />
                   )}
                 </div>
-                <p className="font-mono text-[11px] text-muted-foreground">
+                <p className="truncate font-mono text-[11px] text-muted-foreground">
                   {customer.uid}
                 </p>
               </div>
@@ -135,35 +180,103 @@ export function CustomerInspectorSheet({
             <StatusBadge status={customer.status} />
           </div>
 
+          {feedback && (
+            <div
+              className={`mt-3 rounded-md border px-2.5 py-1.5 text-xs ${
+                feedback.type === "success"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-destructive/30 bg-destructive/10 text-destructive"
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
           <div className="mt-4 flex flex-col gap-2">
-            <Button className="w-full" size="sm">
-              <RefreshCwIcon className="size-4" />
-              Perpanjang Akses Lisensi
+            <Button
+              className="w-full"
+              size="sm"
+              disabled={isPending}
+              onClick={() => setShowExtendPicker((v) => !v)}
+            >
+              {isPending ? (
+                <Loader2Icon className="size-4 animate-spin" />
+              ) : (
+                <RefreshCwIcon className="size-4" />
+              )}
+              <span>Perpanjang Akses Lisensi</span>
             </Button>
+
+            {showExtendPicker && (
+              <div className="grid grid-cols-4 gap-1.5 rounded-md border bg-muted/40 p-2">
+                {[30, 90, 180, 365].map((days) => (
+                  <Button
+                    key={days}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isPending}
+                    onClick={() => {
+                      setShowExtendPicker(false)
+                      runAction(() => extendLicenseAction(customer.id, days))
+                    }}
+                  >
+                    +{days}h
+                  </Button>
+                ))}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
-              <Button variant="outline" size="sm">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isPending || customer.devicesUsed === 0}
+                onClick={() => runAction(() => resetHwidAction(customer.id))}
+              >
                 <MonitorOffIcon className="size-3.5 text-muted-foreground" />
                 <span className="truncate">Reset HWID</span>
               </Button>
-              <Button variant="outline" size="sm">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (waUrl) {
+                    window.open(waUrl, "_blank", "noopener,noreferrer")
+                  } else {
+                    setFeedback({
+                      type: "error",
+                      text: "Nomor WhatsApp belum tercatat untuk pelanggan ini.",
+                    })
+                  }
+                }}
+              >
                 <MessageSquareIcon className="size-3.5 text-muted-foreground" />
                 <span className="truncate">Kirim WA</span>
               </Button>
             </div>
+
             <div className="flex items-center justify-between border-t pt-2">
+              <span className="font-mono text-[10px] text-muted-foreground">
+                Doc: {customer.id.slice(0, 12)}...
+              </span>
               <button
                 type="button"
-                className="flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
-              >
-                <UserIcon className="size-3.5" />
-                Lihat Profil Lengkap
-              </button>
-              <button
-                type="button"
-                className="flex items-center gap-1 text-[11px] font-semibold text-destructive hover:underline"
+                disabled={isPending}
+                onClick={() =>
+                  runAction(() =>
+                    toggleStatusAction(
+                      customer.id,
+                      isInactive ? "Active" : "Inactive"
+                    )
+                  )
+                }
+                className={`flex items-center gap-1 text-[11px] font-semibold hover:underline disabled:opacity-50 ${
+                  isInactive ? "text-emerald-600" : "text-destructive"
+                }`}
               >
                 <KeyRoundIcon className="size-3.5" />
-                Nonaktifkan Akun
+                {isInactive ? "Aktifkan Akun" : "Nonaktifkan Akun"}
               </button>
             </div>
           </div>
@@ -176,8 +289,14 @@ export function CustomerInspectorSheet({
                 <UserIcon className="size-4 text-muted-foreground" />
                 <span>Ringkasan Akun</span>
               </div>
-              <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
-                Terverifikasi
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                  customer.verified
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400"
+                    : "border-border bg-muted text-muted-foreground"
+                }`}
+              >
+                {customer.verified ? "Terverifikasi" : "Belum Tertaut UID"}
               </span>
             </div>
             <div className="space-y-1.5 text-xs">
@@ -235,7 +354,15 @@ export function CustomerInspectorSheet({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">Sisa Masa Aktif:</span>
-                <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                <span
+                  className={`font-mono font-semibold ${
+                    customer.status === "Active"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : customer.status === "Expiring"
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-muted-foreground"
+                  }`}
+                >
                   {customer.expirationNote}
                 </span>
               </div>
@@ -261,7 +388,7 @@ export function CustomerInspectorSheet({
             <div className="space-y-1.5 text-xs">
               {customer.devices.map((device) => (
                 <div
-                  key={device.hwid}
+                  key={`${device.slot}-${device.hwid}`}
                   className="flex items-center justify-between rounded border bg-card p-2"
                 >
                   <div className="min-w-0 pr-2">
@@ -279,7 +406,13 @@ export function CustomerInspectorSheet({
                   </div>
                   <button
                     type="button"
-                    className="shrink-0 text-[10px] font-semibold text-destructive hover:underline"
+                    disabled={isPending}
+                    onClick={() =>
+                      runAction(() =>
+                        unlinkDeviceAction(customer.id, device.slot)
+                      )
+                    }
+                    className="shrink-0 text-[10px] font-semibold text-destructive hover:underline disabled:opacity-50"
                   >
                     Unlink
                   </button>
@@ -304,13 +437,13 @@ export function CustomerInspectorSheet({
                 <span>Riwayat Pembayaran</span>
               </div>
               <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
-                Lunas
+                {customer.paymentAmount !== "-" ? "Tercatat" : "Manual"}
               </span>
             </div>
             <div className="space-y-1.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">No. Invoice:</span>
-                <span className="font-mono font-semibold text-foreground">
+                <span className="max-w-44 truncate font-mono font-semibold text-foreground">
                   {customer.invoiceNumber}
                 </span>
               </div>
@@ -345,17 +478,46 @@ export function CustomerInspectorSheet({
               </div>
               <button
                 type="button"
+                onClick={() => setEditingNote((v) => !v)}
                 className="text-[10px] font-semibold text-primary hover:underline"
               >
-                + Tambah
+                {editingNote ? "Batal" : "+ Ubah"}
               </button>
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {customer.notes}
-            </p>
-            <p className="pt-1 font-mono text-[10px] text-muted-foreground">
-              {customer.notesMeta}
-            </p>
+            {editingNote ? (
+              <div className="space-y-2 pt-1">
+                <textarea
+                  rows={3}
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder="Tulis catatan untuk tim support..."
+                  className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-ring"
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={isPending || !noteDraft.trim()}
+                  onClick={() => {
+                    setEditingNote(false)
+                    runAction(() =>
+                      saveCustomerNoteAction(customer.id, noteDraft)
+                    )
+                  }}
+                >
+                  <CheckIcon className="size-3.5" />
+                  <span>Simpan Catatan</span>
+                </Button>
+              </div>
+            ) : (
+              <>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {customer.notes}
+                </p>
+                <p className="pt-1 font-mono text-[10px] text-muted-foreground">
+                  {customer.notesMeta}
+                </p>
+              </>
+            )}
           </div>
         </div>
       </SheetContent>

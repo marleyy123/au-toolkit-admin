@@ -11,9 +11,9 @@ import {
   EyeIcon,
   FilterIcon,
   KeyRoundIcon,
+  Loader2Icon,
   RefreshCwIcon,
   SearchIcon,
-  SendIcon,
   ShieldCheckIcon,
 } from "lucide-react"
 
@@ -27,13 +27,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { CustomerInspectorSheet } from "../customerDetail/customer-inspector-sheet"
 import {
-  CUSTOMERS_DATA,
-  type Customer,
-  type CustomerPlan,
-  type CustomerStatus,
-} from "../../data/customers-data"
+  bulkExtendLicenseAction,
+  bulkToggleStatusAction,
+} from "@/app/customers/actions"
+import { CustomerInspectorSheet } from "../customerDetail/customer-inspector-sheet"
+import type {
+  Customer,
+  CustomerPlan,
+  CustomerStatus,
+} from "@/services/customers/types"
 
 function PlanBadge({ plan }: { plan: CustomerPlan }) {
   if (plan === "Tahunan") {
@@ -48,6 +51,14 @@ function PlanBadge({ plan }: { plan: CustomerPlan }) {
     return (
       <span className="inline-flex items-center rounded bg-secondary px-2 py-0.5 text-[11px] font-semibold text-secondary-foreground">
         6 Bulan
+      </span>
+    )
+  }
+
+  if (plan === "Tester") {
+    return (
+      <span className="inline-flex items-center rounded border border-purple-200 bg-purple-50 px-2 py-0.5 text-[11px] font-semibold text-purple-700 dark:border-purple-800 dark:bg-purple-950/60 dark:text-purple-300">
+        Tester
       </span>
     )
   }
@@ -78,6 +89,15 @@ function StatusBadge({ status }: { status: CustomerStatus }) {
     )
   }
 
+  if (status === "Inactive") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive">
+        <span className="size-1.5 rounded-full bg-destructive" />
+        Inactive
+      </span>
+    )
+  }
+
   return (
     <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
       <span className="size-1.5 rounded-full bg-muted-foreground" />
@@ -86,7 +106,11 @@ function StatusBadge({ status }: { status: CustomerStatus }) {
   )
 }
 
-export function CustomersTable() {
+export function CustomersTable({
+  initialCustomers,
+}: {
+  initialCustomers: Customer[]
+}) {
   const [searchQuery, setSearchQuery] = React.useState("")
   const [planFilter, setPlanFilter] = React.useState<"Semua" | CustomerPlan>(
     "Semua"
@@ -95,11 +119,14 @@ export function CustomersTable() {
     "Semua Status" | CustomerStatus
   >("Semua Status")
   const [rowsPerPage, setRowsPerPage] = React.useState("10")
-  const [selectedIds, setSelectedIds] = React.useState<string[]>(["1", "2"])
-  const [activeCustomer, setActiveCustomer] = React.useState<Customer | null>(
+  const [currentPage, setCurrentPage] = React.useState(1)
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([])
+  const [activeCustomerId, setActiveCustomerId] = React.useState<string | null>(
     null
   )
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
+  const [bulkMessage, setBulkMessage] = React.useState<string | null>(null)
+  const [isBulkPending, startBulkTransition] = React.useTransition()
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
 
@@ -115,14 +142,23 @@ export function CustomersTable() {
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [])
 
+  const activeCustomer = React.useMemo(
+    () =>
+      activeCustomerId
+        ? (initialCustomers.find((c) => c.id === activeCustomerId) ?? null)
+        : null,
+    [initialCustomers, activeCustomerId]
+  )
+
   const filteredCustomers = React.useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
-    return CUSTOMERS_DATA.filter((customer) => {
+    return initialCustomers.filter((customer) => {
       const matchesQuery =
         !query ||
         customer.name.toLowerCase().includes(query) ||
         customer.email.toLowerCase().includes(query) ||
-        customer.uid.toLowerCase().includes(query)
+        customer.uid.toLowerCase().includes(query) ||
+        customer.invoiceNumber.toLowerCase().includes(query)
 
       const matchesPlan =
         planFilter === "Semua" || customer.plan === planFilter
@@ -132,17 +168,32 @@ export function CustomersTable() {
 
       return matchesQuery && matchesPlan && matchesStatus
     })
-  }, [searchQuery, planFilter, statusFilter])
+  }, [initialCustomers, searchQuery, planFilter, statusFilter])
+
+  const pageSize = Number(rowsPerPage) || 10
+  const totalPages = Math.max(1, Math.ceil(filteredCustomers.length / pageSize))
+  const safePage = Math.min(currentPage, totalPages)
+
+  const paginatedCustomers = React.useMemo(() => {
+    const start = (safePage - 1) * pageSize
+    return filteredCustomers.slice(start, start + pageSize)
+  }, [filteredCustomers, safePage, pageSize])
+
+  const startItem =
+    filteredCustomers.length === 0 ? 0 : (safePage - 1) * pageSize + 1
+  const endItem = Math.min(safePage * pageSize, filteredCustomers.length)
 
   const allVisibleSelected =
-    filteredCustomers.length > 0 &&
-    filteredCustomers.every((customer) => selectedIds.includes(customer.id))
+    paginatedCustomers.length > 0 &&
+    paginatedCustomers.every((customer) => selectedIds.includes(customer.id))
 
   function toggleSelectAll(checked: boolean) {
     if (checked) {
-      setSelectedIds(filteredCustomers.map((c) => c.id))
+      const visibleIds = paginatedCustomers.map((c) => c.id)
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])))
     } else {
-      setSelectedIds([])
+      const visibleSet = new Set(paginatedCustomers.map((c) => c.id))
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
     }
   }
 
@@ -153,8 +204,26 @@ export function CustomersTable() {
   }
 
   function openInspector(customer: Customer) {
-    setActiveCustomer(customer)
+    setActiveCustomerId(customer.id)
     setInspectorOpen(true)
+  }
+
+  function handleBulkExtend() {
+    setBulkMessage(null)
+    startBulkTransition(async () => {
+      const res = await bulkExtendLicenseAction(selectedIds, 30)
+      setBulkMessage(res.message)
+      if (res.success) setSelectedIds([])
+    })
+  }
+
+  function handleBulkDeactivate() {
+    setBulkMessage(null)
+    startBulkTransition(async () => {
+      const res = await bulkToggleStatusAction(selectedIds, "Inactive")
+      setBulkMessage(res.message)
+      if (res.success) setSelectedIds([])
+    })
   }
 
   return (
@@ -166,8 +235,11 @@ export function CustomersTable() {
             <Input
               ref={searchInputRef}
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nama, email, UID..."
+              onChange={(e) => {
+                setSearchQuery(e.target.value)
+                setCurrentPage(1)
+              }}
+              placeholder="Cari nama, email, UID, atau invoice..."
               className="h-9 bg-muted/50 pr-14 pl-9"
             />
             <div className="pointer-events-none absolute top-2 right-2.5 flex items-center gap-1">
@@ -183,9 +255,10 @@ export function CustomersTable() {
           <div className="flex flex-wrap items-center gap-2">
             <Select
               value={planFilter}
-              onValueChange={(value) =>
+              onValueChange={(value) => {
                 setPlanFilter(value as "Semua" | CustomerPlan)
-              }
+                setCurrentPage(1)
+              }}
             >
               <SelectTrigger className="h-9 w-auto gap-1.5 bg-muted/50 text-xs shadow-xs">
                 <CreditCardIcon className="size-3.5 text-muted-foreground" />
@@ -197,14 +270,16 @@ export function CustomersTable() {
                 <SelectItem value="Bulanan">Bulanan</SelectItem>
                 <SelectItem value="6 Bulan">6 Bulan</SelectItem>
                 <SelectItem value="Tahunan">Tahunan</SelectItem>
+                <SelectItem value="Tester">Tester</SelectItem>
               </SelectContent>
             </Select>
 
             <Select
               value={statusFilter}
-              onValueChange={(value) =>
+              onValueChange={(value) => {
                 setStatusFilter(value as "Semua Status" | CustomerStatus)
-              }
+                setCurrentPage(1)
+              }}
             >
               <SelectTrigger className="h-9 w-auto gap-1.5 bg-muted/50 text-xs shadow-xs">
                 <ShieldCheckIcon className="size-3.5 text-muted-foreground" />
@@ -216,6 +291,7 @@ export function CustomersTable() {
                 <SelectItem value="Active">Active</SelectItem>
                 <SelectItem value="Expiring">Expiring</SelectItem>
                 <SelectItem value="Expired">Expired</SelectItem>
+                <SelectItem value="Inactive">Inactive</SelectItem>
               </SelectContent>
             </Select>
 
@@ -227,6 +303,7 @@ export function CustomersTable() {
                 setSearchQuery("")
                 setPlanFilter("Semua")
                 setStatusFilter("Semua Status")
+                setBulkMessage(null)
               }}
             >
               <FilterIcon className="size-3.5 text-muted-foreground" />
@@ -234,6 +311,12 @@ export function CustomersTable() {
             </Button>
           </div>
         </div>
+
+        {bulkMessage && (
+          <div className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs font-medium text-foreground">
+            {bulkMessage}
+          </div>
+        )}
 
         {selectedIds.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary/5 p-2.5">
@@ -249,21 +332,29 @@ export function CustomersTable() {
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="xs" className="h-8">
-                <SendIcon className="size-3.5 text-muted-foreground" />
-                <span>WA / Email</span>
-              </Button>
-              <Button variant="outline" size="xs" className="h-8">
-                <RefreshCwIcon className="size-3.5 text-muted-foreground" />
-                <span>Perpanjang</span>
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-8"
+                disabled={isBulkPending}
+                onClick={handleBulkExtend}
+              >
+                {isBulkPending ? (
+                  <Loader2Icon className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCwIcon className="size-3.5 text-muted-foreground" />
+                )}
+                <span>Perpanjang +30 Hari</span>
               </Button>
               <Button
                 variant="outline"
                 size="xs"
                 className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={isBulkPending}
+                onClick={handleBulkDeactivate}
               >
                 <KeyRoundIcon className="size-3.5" />
-                <span>Nonaktif</span>
+                <span>Nonaktifkan</span>
               </Button>
             </div>
           </div>
@@ -280,7 +371,7 @@ export function CustomersTable() {
                     type="checkbox"
                     checked={allVisibleSelected}
                     onChange={(e) => toggleSelectAll(e.target.checked)}
-                    aria-label="Pilih semua pelanggan"
+                    aria-label="Pilih semua pelanggan di halaman ini"
                     className="size-4 cursor-pointer rounded accent-primary"
                   />
                 </th>
@@ -295,7 +386,7 @@ export function CustomersTable() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60 text-xs">
-              {filteredCustomers.length === 0 ? (
+              {paginatedCustomers.length === 0 ? (
                 <tr>
                   <td
                     colSpan={9}
@@ -305,24 +396,26 @@ export function CustomersTable() {
                   </td>
                 </tr>
               ) : (
-                filteredCustomers.map((customer) => {
+                paginatedCustomers.map((customer) => {
                   const isChecked = selectedIds.includes(customer.id)
                   const isInspected =
                     inspectorOpen && activeCustomer?.id === customer.id
-                  const devicePercent = Math.round(
-                    (customer.devicesUsed / customer.devicesMax) * 100
+                  const devicePercent = Math.min(
+                    100,
+                    Math.round((customer.devicesUsed / customer.devicesMax) * 100)
                   )
 
                   return (
                     <tr
                       key={customer.id}
                       onClick={() => openInspector(customer)}
-                      className={`group cursor-pointer transition-colors ${isInspected
+                      className={`group cursor-pointer transition-colors ${
+                        isInspected
                           ? "border-l-2 border-l-primary bg-primary/5 hover:bg-primary/10"
                           : isChecked
                             ? "bg-primary/5 hover:bg-primary/10"
                             : "hover:bg-muted/50"
-                        }`}
+                      }`}
                     >
                       <td
                         className="py-3 pr-2 pl-4"
@@ -362,7 +455,7 @@ export function CustomersTable() {
                         </div>
                       </td>
                       <td className="px-3 py-3">
-                        <span className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+                        <span className="inline-block max-w-28 truncate rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
                           {customer.uid}
                         </span>
                       </td>
@@ -375,20 +468,23 @@ export function CustomersTable() {
                       <td className="px-3 py-3">
                         <div className="flex flex-col">
                           <span
-                            className={`text-xs font-medium ${customer.status === "Expiring"
+                            className={`text-xs font-medium ${
+                              customer.status === "Expiring"
                                 ? "font-semibold text-amber-600 dark:text-amber-400"
-                                : customer.status === "Expired"
+                                : customer.status === "Expired" ||
+                                    customer.status === "Inactive"
                                   ? "text-muted-foreground"
                                   : "text-foreground"
-                              }`}
+                            }`}
                           >
                             {customer.expirationDate}
                           </span>
                           <span
-                            className={`font-mono text-[10px] ${customer.status === "Expiring"
+                            className={`font-mono text-[10px] ${
+                              customer.status === "Expiring"
                                 ? "font-medium text-amber-600 dark:text-amber-400"
                                 : "text-muted-foreground"
-                              }`}
+                            }`}
                           >
                             {customer.expirationNote}
                           </span>
@@ -413,12 +509,14 @@ export function CustomersTable() {
                           </div>
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                             <div
-                              className={`h-full rounded-full ${customer.status === "Expiring"
+                              className={`h-full rounded-full ${
+                                customer.status === "Expiring"
                                   ? "bg-amber-500"
-                                  : customer.status === "Expired"
+                                  : customer.status === "Expired" ||
+                                      customer.status === "Inactive"
                                     ? "bg-muted-foreground"
                                     : "bg-primary"
-                                }`}
+                              }`}
                               style={{ width: `${devicePercent}%` }}
                             />
                           </div>
@@ -461,10 +559,12 @@ export function CustomersTable() {
             <span>
               Menampilkan{" "}
               <strong className="font-semibold text-foreground">
-                1-{filteredCustomers.length}
+                {startItem}-{endItem}
               </strong>{" "}
               dari{" "}
-              <strong className="font-semibold text-foreground">1.842</strong>
+              <strong className="font-semibold text-foreground">
+                {filteredCustomers.length.toLocaleString("id-ID")}
+              </strong>
             </span>
             <div className="h-3 w-px bg-border" />
             <div className="flex items-center gap-1.5">
@@ -483,31 +583,44 @@ export function CustomersTable() {
           </div>
 
           <div className="flex items-center gap-1">
-            <Button variant="ghost" size="icon-sm" disabled>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage(1)}
+              aria-label="Halaman pertama"
+            >
               <ChevronsLeftIcon className="size-4" />
             </Button>
-            <Button variant="ghost" size="icon-sm" disabled>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              aria-label="Halaman sebelumnya"
+            >
               <ChevronLeftIcon className="size-4" />
             </Button>
-            <div className="flex items-center gap-1 px-1">
-              <Button size="icon-xs" className="size-7 text-xs font-semibold">
-                1
-              </Button>
-              <Button variant="ghost" size="icon-xs" className="size-7 text-xs">
-                2
-              </Button>
-              <Button variant="ghost" size="icon-xs" className="size-7 text-xs">
-                3
-              </Button>
-              <span className="px-1 text-xs text-muted-foreground">...</span>
-              <Button variant="ghost" size="icon-xs" className="size-7 text-xs">
-                185
-              </Button>
-            </div>
-            <Button variant="ghost" size="icon-sm">
+            <span className="px-2 font-mono text-xs text-muted-foreground">
+              Hal <strong className="text-foreground">{safePage}</strong> /{" "}
+              {totalPages}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              aria-label="Halaman berikutnya"
+            >
               <ChevronRightIcon className="size-4" />
             </Button>
-            <Button variant="ghost" size="icon-sm">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage(totalPages)}
+              aria-label="Halaman terakhir"
+            >
               <ChevronsRightIcon className="size-4" />
             </Button>
           </div>
@@ -515,6 +628,7 @@ export function CustomersTable() {
       </Card>
 
       <CustomerInspectorSheet
+        key={activeCustomer?.id ?? "empty"}
         customer={activeCustomer}
         open={inspectorOpen}
         onOpenChange={setInspectorOpen}
