@@ -1,6 +1,6 @@
 "use server"
 
-import { revalidatePath } from "next/cache"
+import { revalidatePath, updateTag } from "next/cache"
 
 import {
   addCustomerNote,
@@ -15,13 +15,22 @@ import type {
   CreateCustomerInput,
 } from "@/services/customers/types"
 
+function refreshCustomerCache() {
+  updateTag("customers-data")
+  revalidatePath("/customers")
+}
+
+export async function refreshCustomersAction(): Promise<void> {
+  refreshCustomerCache()
+}
+
 export async function extendLicenseAction(
   accountId: string,
   days: number
 ): Promise<ActionResult> {
   try {
     const result = await extendCustomerLicense(accountId, days)
-    if (result.success) revalidatePath("/customers")
+    if (result.success) refreshCustomerCache()
     return result
   } catch (error) {
     return {
@@ -46,7 +55,7 @@ export async function bulkExtendLicenseAction(
       accountIds.map((id) => extendCustomerLicense(id, days))
     )
     const okCount = results.filter((r) => r.success).length
-    revalidatePath("/customers")
+    refreshCustomerCache()
     return {
       success: okCount > 0,
       message: `${okCount} dari ${accountIds.length} pelanggan diperpanjang ${days} hari.`,
@@ -68,7 +77,7 @@ export async function unlinkDeviceAction(
 ): Promise<ActionResult> {
   try {
     const result = await unlinkCustomerDevice(accountId, slot)
-    if (result.success) revalidatePath("/customers")
+    if (result.success) refreshCustomerCache()
     return result
   } catch (error) {
     return {
@@ -82,7 +91,7 @@ export async function unlinkDeviceAction(
 export async function resetHwidAction(accountId: string): Promise<ActionResult> {
   try {
     const result = await resetAllCustomerDevices(accountId)
-    if (result.success) revalidatePath("/customers")
+    if (result.success) refreshCustomerCache()
     return result
   } catch (error) {
     return {
@@ -99,7 +108,7 @@ export async function toggleStatusAction(
 ): Promise<ActionResult> {
   try {
     const result = await toggleCustomerStatus(accountId, nextStatus)
-    if (result.success) revalidatePath("/customers")
+    if (result.success) refreshCustomerCache()
     return result
   } catch (error) {
     return {
@@ -124,7 +133,7 @@ export async function bulkToggleStatusAction(
       accountIds.map((id) => toggleCustomerStatus(id, nextStatus))
     )
     const okCount = results.filter((r) => r.success).length
-    revalidatePath("/customers")
+    refreshCustomerCache()
     return {
       success: okCount > 0,
       message: `${okCount} dari ${accountIds.length} akun diubah menjadi ${nextStatus}.`,
@@ -146,7 +155,7 @@ export async function saveCustomerNoteAction(
 ): Promise<ActionResult> {
   try {
     const result = await addCustomerNote(accountId, note)
-    if (result.success) revalidatePath("/customers")
+    if (result.success) refreshCustomerCache()
     return result
   } catch (error) {
     return {
@@ -162,7 +171,7 @@ export async function createCustomerAction(
 ): Promise<ActionResult<{ id: string }>> {
   try {
     const result = await createCustomer(input)
-    if (result.success) revalidatePath("/customers")
+    if (result.success) refreshCustomerCache()
     return result
   } catch (error) {
     return {

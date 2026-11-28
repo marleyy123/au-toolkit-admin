@@ -1,4 +1,5 @@
 import crypto from "node:crypto"
+import { unstable_cache } from "next/cache"
 
 import { getAdminAuth, getAdminDb } from "@/lib/firebase-admin"
 import {
@@ -86,13 +87,39 @@ async function syncWorkspaceAccess(
     )
 }
 
-export async function getCustomersData(): Promise<CustomersPageData> {
+async function fetchCustomersDataFromFirestore(): Promise<CustomersPageData> {
   const db = getAdminDb()
 
   const [accountsSnap, purchasesSnap, midtransSnap] = await Promise.all([
-    db.collection(BILLING_ACCOUNTS).get(),
-    db.collection(BILLING_PURCHASES).get(),
-    db.collection(MIDTRANS_ORDERS).where("state", "==", "paid").get(),
+    db
+      .collection(BILLING_ACCOUNTS)
+      .select(
+        "uid",
+        "email",
+        "buyerName",
+        "whatsapp",
+        "statusAccount",
+        "planId",
+        "accessDays",
+        "purchaseDate",
+        "purchasedAt",
+        "expirationDate",
+        "ref",
+        "devices",
+        "adminNotes",
+        "adminNotesMeta",
+        "updatedAt"
+      )
+      .get(),
+    db
+      .collection(BILLING_PURCHASES)
+      .select("ref", "email", "name", "amount", "source", "purchasedAt", "createdAt")
+      .get(),
+    db
+      .collection(MIDTRANS_ORDERS)
+      .where("state", "==", "paid")
+      .select("orderId", "email", "amount", "purchasedAt", "createdAt")
+      .get(),
   ])
 
   const purchaseByRef = new Map<string, BillingPurchaseDoc>()
@@ -146,6 +173,15 @@ export async function getCustomersData(): Promise<CustomersPageData> {
     stats: computeOverviewStats(customers),
   }
 }
+
+export const getCustomersData = unstable_cache(
+  fetchCustomersDataFromFirestore,
+  ["customers-data"],
+  {
+    tags: ["customers-data"],
+    revalidate: 60,
+  }
+)
 
 export async function extendCustomerLicense(
   accountId: string,
